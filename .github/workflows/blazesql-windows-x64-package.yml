@@ -1,0 +1,209 @@
+# BlazeSQL: builds only the Windows x64 libraries that the BlazeSQL desktop app
+# links (dynamic MSVC runtime, "MD"), from this branch of Firebase C++ SDK
+# 12.7.0. It is a cut-down copy of cpp-packaging.yml from the v12.7.0 tag: same
+# build and packaging scripts, fewer variants, current GitHub runner images.
+name: BlazeSQL Windows x64 package
+on:
+  push:
+    branches:
+      - 'blazesql/**'
+  workflow_dispatch:
+
+env:
+  # Demumble version from March 22, 2022 (same as cpp-packaging.yml).
+  demumbleVer: "df938e45c2b0e064fb5323d88b692d03b451d271"
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  build_tools:
+    name: build-tools-linux
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: 3.8
+
+      - name: Fetch and build binutils
+        run: |
+          set +e
+          for retry in {1..10} error; do
+          if [[ $retry == "error" ]]; then exit 5; fi
+            curl -L https://ftpmirror.gnu.org/binutils/binutils-2.35.1.tar.xz --output binutils.tar.xz && break
+            sleep 60
+          done
+          set -e
+          tar -xf binutils.tar.xz
+          mv ./binutils-2.35.1 ./binutils-src
+          mkdir /tmp/binutils-output
+          cd binutils-src
+          ./configure --enable-targets=all --prefix=/tmp/binutils-output
+          make -j4
+          make install
+          cd -
+          mkdir -p packaging-tools
+          cp -af /tmp/binutils-output/bin/* packaging-tools
+
+      - name: fetch demumble
+        uses: actions/checkout@v4
+        with:
+          repository: nico/demumble
+          path: demumble-src
+          ref: ${{ env.demumbleVer }}
+
+      - name: build demumble
+        run: |
+          cd demumble-src
+          cmake .
+          cmake --build .
+          cd -
+          mkdir -p packaging-tools
+          cp -af demumble-src/demumble packaging-tools
+
+      - name: archive tools
+        run: |
+          cd packaging-tools
+          ls
+          tar -czhf ../packaging-tools.tgz .
+
+      - name: upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaging-tools-linux
+          path: packaging-tools.tgz
+
+  build_desktop:
+    name: build-windows-x64-${{ matrix.build_type }}-dynamic
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: ["Release", "Debug"]
+    env:
+      SDK_NAME: windows-x64-${{ matrix.build_type }}-dynamic-legacy
+    steps:
+      - name: Store git credentials for all git commands
+        shell: bash
+        run: |
+          git config --global credential.helper 'store --file /tmp/git-credentials'
+          echo 'https://${{ github.token }}@github.com' > /tmp/git-credentials
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      # Upstream main pins the same CMake line; CMake 4 rejects the old
+      # cmake_minimum_required values of several dependencies.
+      - uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: "~3.31.0"
+
+      - name: Add msbuild to PATH
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Cache vcpkg C++ dependencies
+        uses: actions/cache@v4
+        with:
+          path: external/vcpkg/installed
+          key: blazesql-vcpkg-x64-windows-static-md-${{ hashFiles('external/vcpkg_x64-windows-static-md_response_file.txt') }}-${{ hashFiles('.git/modules/external/vcpkg/HEAD') }}
+
+      - name: Setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: 3.8
+
+      - name: Install Desktop SDK prerequisites
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 15
+          max_attempts: 3
+          command: |
+            python scripts/gha/install_prereqs_desktop.py --gha_build --arch 'x64' --ssl boringssl
+
+      # Run the build in the host OS default shell since Windows can't handle long path names in bash.
+      - name: Build desktop SDK
+        run: |
+          python scripts/gha/build_desktop.py --arch "x64" --config "${{ matrix.build_type }}" --msvc_runtime_library "dynamic" --linux_abi "legacy" --build_dir out-sdk --gha_build
+
+      - name: Archive SDK
+        shell: bash
+        run: |
+          cd out-sdk
+          find .. -type f -print > src_file_list.txt
+          # Remove intermediate build files (.o and .obj) files to save space.
+          find . -type f -name '*.o' -or -name '*.obj' -print0 | xargs -0 rm -f --
+          tar -czhf ../firebase-cpp-sdk-${{ env.SDK_NAME }}-build.tgz .
+
+      - name: Print built libraries
+        shell: bash
+        run: |
+          find out-* -name "*.lib"
+
+      - name: Inspect firebase libraries for cpu arch and msvc runtime.
+        shell: bash
+        run: |
+          python scripts/gha/inspect_built_libraries.py out-sdk/
+        continue-on-error: true
+
+      - name: upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: firebase-cpp-sdk-${{ env.SDK_NAME }}-build
+          path: firebase-cpp-sdk-${{ env.SDK_NAME }}-build.tgz
+
+  package_windows:
+    name: package-windows-x64-dynamic
+    runs-on: ubuntu-22.04
+    needs: [build_tools, build_desktop]
+    steps:
+      - name: fetch SDK
+        uses: actions/checkout@v4
+        with:
+          path: sdk-src
+
+      - name: download packaging-tool artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: packaging-tools-*
+
+      - name: download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: firebase-cpp-sdk-*
+
+      - name: Setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: 3.8
+
+      - name: Install prerequisites
+        run: |
+          cd sdk-src
+          python scripts/gha/install_prereqs_desktop.py --ssl boringssl
+
+      - name: postprocess and package built SDK
+        run: |
+          mkdir -p bin
+          tar -xvzf artifacts/packaging-tools-linux/packaging-tools.tgz -C bin
+          chmod -R u+x bin
+          for pkg in artifacts/firebase-cpp-sdk-windows*-build/*.tgz; do
+            # determine the build variant based on the artifact filename
+            variant=$(sdk-src/build_scripts/desktop/get_variant.sh "${pkg}")
+            echo "Packaging ${pkg} as variant ${variant}"
+            # Windows x64: force input and output target format
+            sdk-src/build_scripts/desktop/package.sh -D -b ${pkg} -o firebase-cpp-sdk-windows-x64-dynamic-package -p windows -t bin -d ${variant} -P python3 -j -f pe-x86-64,pe-bigobj-x86-64
+          done
+          cd firebase-cpp-sdk-windows-x64-dynamic-package
+          tar -czhf ../firebase-cpp-sdk-windows-x64-dynamic-package.tgz .
+
+      - name: Print package contents
+        run: |
+          find firebase-cpp-sdk-*-package -type f
+
+      - name: upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: firebase-cpp-sdk-windows-x64-dynamic-package
+          path: firebase-cpp-sdk-windows-x64-dynamic-package.tgz
