@@ -105,7 +105,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: external/vcpkg/installed
-          key: blazesql-vcpkg-x64-windows-static-md-${{ hashFiles('external/vcpkg_x64-windows-static-md_response_file.txt') }}-${{ hashFiles('.git/modules/external/vcpkg/HEAD') }}
+          key: blazesql-vcpkg-x64-windows-static-md-${{ hashFiles('external/vcpkg_custom_data/response_files/x64-windows-static-md.txt') }}-${{ hashFiles('.git/modules/external/vcpkg/HEAD') }}
 
       - name: Setup python
         uses: actions/setup-python@v5
