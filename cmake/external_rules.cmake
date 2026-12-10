@@ -173,6 +173,11 @@ function(build_external_dependencies)
     # Propagate MSVC build flags.
     set(CMAKE_SUB_CONFIGURE_OPTIONS ${CMAKE_SUB_CONFIGURE_OPTIONS}
         -A "${CMAKE_GENERATOR_PLATFORM}")
+    # BlazeSQL: build BoringSSL with the same Visual Studio toolset as the rest.
+    if(CMAKE_GENERATOR_TOOLSET)
+      set(CMAKE_SUB_CONFIGURE_OPTIONS ${CMAKE_SUB_CONFIGURE_OPTIONS}
+          -T "${CMAKE_GENERATOR_TOOLSET}")
+    endif()
     if (CMAKE_BUILD_TYPE STREQUAL "Debug")
       set(CMAKE_SUB_BUILD_OPTIONS ${CMAKE_SUB_BUILD_OPTIONS}
           --config Debug)

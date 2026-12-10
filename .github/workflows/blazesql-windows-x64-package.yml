@@ -84,6 +84,9 @@ jobs:
       # Google's package is built with Visual Studio 2019 (v142). Libraries built
       # with the runner's newest compiler reference C++ runtime functions that an
       # app built with a slightly older Visual Studio 2022 cannot link.
+      # CMake reads the toolset from the environment only when the generator is
+      # set there too.
+      CMAKE_GENERATOR: Visual Studio 17 2022
       CMAKE_GENERATOR_TOOLSET: v142
     steps:
       - name: Store git credentials for all git commands
@@ -128,6 +131,17 @@ jobs:
       - name: Build desktop SDK
         run: |
           python scripts/gha/build_desktop.py --arch "x64" --config "${{ matrix.build_type }}" --msvc_runtime_library "dynamic" --linux_abi "legacy" --build_dir out-sdk --gha_build
+
+      - name: Check every part was built with the VS 2019 toolset
+        shell: bash
+        run: |
+          # The other CMakeCache.txt files belong to steps that only download sources.
+          grep "CMAKE_LINKER:FILEPATH" out-sdk/CMakeCache.txt out-sdk/external/src/boringssl-build/CMakeCache.txt > linkers.txt
+          cat linkers.txt
+          if grep -v "/MSVC/14\.29\." linkers.txt; then
+            echo "The lines above did not use the VS 2019 toolset"
+            exit 1
+          fi
 
       - name: Archive SDK
         shell: bash
