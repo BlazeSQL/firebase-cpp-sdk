@@ -453,6 +453,17 @@ bool BackgroundTransportCurl::PerformBackground(Request* request) {
   CheckOk(curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYPEER, 1L), "verify peer");
   CheckOk(curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYHOST, 2L), "verify host");
 
+#if FIREBASE_PLATFORM_WINDOWS
+  // Windows builds use Schannel, which by default stops the connection when it
+  // cannot check certificate revocation (for example behind a TLS-inspecting
+  // proxy, or when the revocation server is unreachable). Continue in that
+  // case, as browsers do. A certificate known to be revoked is still rejected.
+  // See https://github.com/firebase/firebase-cpp-sdk/issues/1963.
+  CheckOk(curl_easy_setopt(curl_, CURLOPT_SSL_OPTIONS,
+                           CURLSSLOPT_REVOKE_BEST_EFFORT),
+          "revocation best effort");
+#endif  // FIREBASE_PLATFORM_WINDOWS
+
 #ifdef FIREBASE_SSL_CAPATH
   CheckOk(curl_easy_setopt(curl_, CURLOPT_CAPATH, FIREBASE_SSL_CAPATH),
           "CA Path");

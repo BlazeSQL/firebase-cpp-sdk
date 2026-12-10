@@ -40,6 +40,9 @@ static const BackendErrorToCode kBackendErrorsToErrorCodeMap[] = {
     {"FEDERATED_USER_ID_ALREADY_LINKED", kAuthErrorCredentialAlreadyInUse},
     {"INVALID_EMAIL", kAuthErrorInvalidEmail},
     {"INVALID_PASSWORD", kAuthErrorWrongPassword},
+    // Returned instead of INVALID_PASSWORD and EMAIL_NOT_FOUND when email
+    // enumeration protection is enabled for the project.
+    {"INVALID_LOGIN_CREDENTIALS", kAuthErrorInvalidCredential},
     // kAuthErrorUserNotFound is returned for two different backend errors.
     {"USER_NOT_FOUND", kAuthErrorUserNotFound},
     {"EMAIL_NOT_FOUND", kAuthErrorUserNotFound},
