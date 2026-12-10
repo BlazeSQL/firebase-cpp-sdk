@@ -1,13 +1,17 @@
-# BlazeSQL: builds only the Windows x64 libraries that the BlazeSQL desktop app
-# links (dynamic MSVC runtime, "MD"), from this branch of Firebase C++ SDK
-# 12.7.0. It is a cut-down copy of cpp-packaging.yml from the v12.7.0 tag: same
-# build and packaging scripts, fewer variants, current GitHub runner images.
+# BlazeSQL: builds the Windows x64 variant that the BlazeSQL desktop app links
+# (dynamic MSVC runtime, "MD") from this branch of Firebase C++ SDK 12.7.0, and
+# packages the two libraries this branch changes. It is a cut-down copy of
+# cpp-packaging.yml from the v12.7.0 tag: same build and packaging scripts,
+# fewer variants, current GitHub runner images.
 name: BlazeSQL Windows x64 package
 on:
   push:
     branches:
       - 'blazesql/**'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   # Demumble version from March 22, 2022 (same as cpp-packaging.yml).
@@ -29,10 +33,12 @@ jobs:
           set +e
           for retry in {1..10} error; do
           if [[ $retry == "error" ]]; then exit 5; fi
-            curl -L https://ftpmirror.gnu.org/binutils/binutils-2.35.1.tar.xz --output binutils.tar.xz && break
+            curl --fail -L https://ftpmirror.gnu.org/binutils/binutils-2.35.1.tar.xz --output binutils.tar.xz && break
             sleep 60
           done
           set -e
+          # binutils rewrites every object file in the packaged libraries.
+          echo "3ced91db9bf01182b7e420eab68039f2083aed0a214c0424e257eae3ddee8607  binutils.tar.xz" | sha256sum --check
           tar -xf binutils.tar.xz
           mv ./binutils-2.35.1 ./binutils-src
           mkdir /tmp/binutils-output
@@ -81,9 +87,10 @@ jobs:
         build_type: ["Release", "Debug"]
     env:
       SDK_NAME: windows-x64-${{ matrix.build_type }}-dynamic-legacy
-      # Google's package is built with Visual Studio 2019 (v142). Libraries built
-      # with the runner's newest compiler reference C++ runtime functions that an
-      # app built with a slightly older Visual Studio 2022 cannot link.
+      # Libraries built with the runner's newest compiler reference C++ runtime
+      # functions that an app built with a slightly older Visual Studio 2022
+      # cannot link. The Visual Studio 2019 toolset (v142) is older than any
+      # compiler the app uses, and stays the same when the runner image updates.
       # CMake reads the toolset from the environment only when the generator is
       # set there too.
       CMAKE_GENERATOR: Visual Studio 17 2022
@@ -101,18 +108,13 @@ jobs:
 
       # Upstream main pins the same CMake line; CMake 4 rejects the old
       # cmake_minimum_required values of several dependencies.
-      - uses: lukka/get-cmake@latest
+      # Third-party actions are pinned to a commit: they run where the shipped libraries are compiled.
+      - uses: lukka/get-cmake@a1a8216777d3cbbf5602c73b9ddd3e98257ecdc4  # branch "latest" on 2026-12-10
         with:
           cmakeVersion: "~3.31.0"
 
       - name: Add msbuild to PATH
         uses: microsoft/setup-msbuild@v2
-
-      - name: Cache vcpkg C++ dependencies
-        uses: actions/cache@v4
-        with:
-          path: external/vcpkg/installed
-          key: blazesql-vcpkg-x64-windows-static-md-${{ hashFiles('external/vcpkg_custom_data/response_files/x64-windows-static-md.txt') }}-${{ hashFiles('.git/modules/external/vcpkg/HEAD') }}
 
       - name: Setup python
         uses: actions/setup-python@v5
@@ -120,7 +122,7 @@ jobs:
           python-version: 3.8
 
       - name: Install Desktop SDK prerequisites
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08  # v3
         with:
           timeout_minutes: 15
           max_attempts: 3
@@ -214,9 +216,31 @@ jobs:
             variant=$(sdk-src/build_scripts/desktop/get_variant.sh "${pkg}")
             echo "Packaging ${pkg} as variant ${variant}"
             # Windows x64: force input and output target format
-            sdk-src/build_scripts/desktop/package.sh -D -b ${pkg} -o patched-libraries -p windows -t bin -d ${variant} -P python3 -f pe-x86-64,pe-bigobj-x86-64
+            # No -D: without -j it deletes the dependencies of firebase_app.lib before firebase_auth.lib is merged.
+            sdk-src/build_scripts/desktop/package.sh -b ${pkg} -o patched-libraries -p windows -t bin -d ${variant} -P python3 -f pe-x86-64,pe-bigobj-x86-64
           done
           find patched-libraries/libs -type f -exec ls -la {} +
+
+      # Same check as cpp-packaging.yml: every bundled dependency must be renamed,
+      # or it can clash with Google's libraries and the app's own dependencies.
+      - name: Check for unrenamed namespaces
+        run: |
+          set +e
+          bin/nm --target pe-x86-64 `find patched-libraries/libs/windows -type f` | grep '^[0-9a-fA-F][0-9a-fA-F]* ' | cut -d' ' -f3- > raw_symbols.txt
+          cat raw_symbols.txt | sort | uniq | bin/demumble | grep '^[a-zA-Z_]*::' > cpp_symbols.txt
+          cat cpp_symbols.txt | cut -d: -f1 | sort | uniq > cpp_namespaces.txt
+          echo "List of all namespaces found:"
+          cat cpp_namespaces.txt
+          echo $(sdk-src/build_scripts/desktop/package.sh -R)'.*' > allow_namespaces.txt
+          sdk-src/build_scripts/desktop/package.sh -N >> allow_namespaces.txt
+          python sdk-src/scripts/print_allowed_namespaces.py >> allow_namespaces.txt
+          allow_namespaces=$(cat allow_namespaces.txt | tr '\n' '|')
+          cat cpp_namespaces.txt | grep -vE "^(${allow_namespaces})$" > extra_namespaces.txt
+          if [[ -s extra_namespaces.txt ]]; then
+            echo "Unrenamed C++ namespaces in the packaged libraries:"
+            cat extra_namespaces.txt
+            exit 1
+          fi
 
       # The result is Google's official 12.7.0 package, cut down to the files the
       # BlazeSQL app build reads, with the two changed libraries swapped in.

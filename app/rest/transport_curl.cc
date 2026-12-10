@@ -460,7 +460,7 @@ bool BackgroundTransportCurl::PerformBackground(Request* request) {
   // case, as browsers do. A certificate known to be revoked is still rejected.
   // See https://github.com/firebase/firebase-cpp-sdk/issues/1963.
   CheckOk(curl_easy_setopt(curl_, CURLOPT_SSL_OPTIONS,
-                           CURLSSLOPT_REVOKE_BEST_EFFORT),
+                           static_cast<long>(CURLSSLOPT_REVOKE_BEST_EFFORT)),
           "revocation best effort");
 #endif  // FIREBASE_PLATFORM_WINDOWS
 
