@@ -81,6 +81,10 @@ jobs:
         build_type: ["Release", "Debug"]
     env:
       SDK_NAME: windows-x64-${{ matrix.build_type }}-dynamic-legacy
+      # Google's package is built with Visual Studio 2019 (v142). Libraries built
+      # with the runner's newest compiler reference C++ runtime functions that an
+      # app built with a slightly older Visual Studio 2022 cannot link.
+      CMAKE_GENERATOR_TOOLSET: v142
     steps:
       - name: Store git credentials for all git commands
         shell: bash
@@ -183,27 +187,54 @@ jobs:
           cd sdk-src
           python scripts/gha/install_prereqs_desktop.py --ssl boringssl
 
-      - name: postprocess and package built SDK
+      # Only firebase_app.lib and firebase_auth.lib contain BlazeSQL changes, so
+      # only these two are packaged; packaging all thirteen takes hours.
+      - name: postprocess and package the two changed libraries
         run: |
           mkdir -p bin
           tar -xvzf artifacts/packaging-tools-linux/packaging-tools.tgz -C bin
           chmod -R u+x bin
+          echo 'readonly -a product_list=(app auth)' > sdk-src/build_scripts/packaging.conf
           for pkg in artifacts/firebase-cpp-sdk-windows*-build/*.tgz; do
             # determine the build variant based on the artifact filename
             variant=$(sdk-src/build_scripts/desktop/get_variant.sh "${pkg}")
             echo "Packaging ${pkg} as variant ${variant}"
             # Windows x64: force input and output target format
-            sdk-src/build_scripts/desktop/package.sh -D -b ${pkg} -o firebase-cpp-sdk-windows-x64-dynamic-package -p windows -t bin -d ${variant} -P python3 -j -f pe-x86-64,pe-bigobj-x86-64
+            sdk-src/build_scripts/desktop/package.sh -D -b ${pkg} -o patched-libraries -p windows -t bin -d ${variant} -P python3 -f pe-x86-64,pe-bigobj-x86-64
           done
-          cd firebase-cpp-sdk-windows-x64-dynamic-package
-          tar -czhf ../firebase-cpp-sdk-windows-x64-dynamic-package.tgz .
+          find patched-libraries/libs -type f -exec ls -la {} +
 
-      - name: Print package contents
+      # The result is Google's official 12.7.0 package, cut down to the files the
+      # BlazeSQL app build reads, with the two changed libraries swapped in.
+      - name: Put the two changed libraries into Google's official package
         run: |
-          find firebase-cpp-sdk-*-package -type f
+          curl --fail --location --silent --show-error --retry 3 \
+            https://dl.google.com/firebase/sdk/cpp/firebase_cpp_sdk_windows_12.7.0.zip --output official.zip
+          echo "a3ba12b7de6a88a1fd53dd9213abff10b6215e5af7e70318bc40370a07c29722  official.zip" | sha256sum --check
+          unzip -q official.zip \
+            'firebase_cpp_sdk_windows/CMakeLists.txt' \
+            'firebase_cpp_sdk_windows/NOTICES' \
+            'firebase_cpp_sdk_windows/readme.md' \
+            'firebase_cpp_sdk_windows/include/*' \
+            'firebase_cpp_sdk_windows/libs/windows/VS2019/MD/x64/*'
+          for config in Release Debug; do
+            for library in firebase_app.lib firebase_auth.lib; do
+              cp "patched-libraries/libs/windows/VS2019/MD/x64/${config}/${library}" \
+                "firebase_cpp_sdk_windows/libs/windows/VS2019/MD/x64/${config}/${library}"
+            done
+          done
+          {
+            echo "Google's firebase_cpp_sdk_windows_12.7.0.zip, cut down to include/ and libs/windows/VS2019/MD/x64."
+            echo "firebase_app.lib and firebase_auth.lib (Release and Debug) are built from"
+            echo "https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA}"
+          } > firebase_cpp_sdk_windows/BLAZESQL_BUILD.txt
+          zip -q -r firebase_cpp_sdk_windows_12.7.0_blazesql.zip firebase_cpp_sdk_windows
+          ls -la firebase_cpp_sdk_windows_12.7.0_blazesql.zip
+          sha256sum firebase_cpp_sdk_windows_12.7.0_blazesql.zip
 
       - name: upload package
         uses: actions/upload-artifact@v4
         with:
-          name: firebase-cpp-sdk-windows-x64-dynamic-package
-          path: firebase-cpp-sdk-windows-x64-dynamic-package.tgz
+          name: firebase-cpp-sdk-windows-12.7.0-blazesql
+          path: firebase_cpp_sdk_windows_12.7.0_blazesql.zip
+          compression-level: 0
